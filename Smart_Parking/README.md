@@ -49,7 +49,10 @@ Smart_Parking/
 │   │   └── history.py                  # API Lịch sử & Xuất báo cáo Excel
 │   │
 │   ├── Admin/                          # Các API phục vụ phân hệ Quản trị viên
-│   │   └── __init__.py
+│   │   ├── __init__.py
+│   │   ├── accounts.py                 # API Quản lý tài khoản & Phân quyền
+│   │   ├── dashboard.py                # API Thống kê, biểu đồ & Sao lưu Excel
+│   │   └── pricing.py                  # API Quản lý bảng giá gửi xe
 │   │
 │   ├── database/                       # Cơ sở dữ liệu SQLite
 │   │   ├── __init__.py
@@ -57,6 +60,7 @@ Smart_Parking/
 │   │   └── smart_parking.db            # File CSDL SQLite (tạo tự động)
 │   │
 │   ├── __init__.py
+│   ├── auth.py                         # API Xác thực đăng nhập theo vai trò
 │   ├── config.py                       # Đọc biến môi trường & cấu hình hệ thống
 │   └── main.py                         # Máy chủ FastAPI trung tâm
 │
@@ -80,7 +84,6 @@ Smart_Parking/
 │   ├── parking_management.sql          # Cấu trúc bảng SQL chuẩn
 │   └── sample_data.sql                 # Dữ liệu thử nghiệm
 │
-├── sample_images/                      # Ảnh mẫu phương tiện phục vụ kiểm thử
 ├── uploads/                            # Thư mục lưu ảnh xe tải lên
 ├── results/                            # Thư mục lưu ảnh phân tích AI
 ├── .env                                # Khóa bí mật và cấu hình môi trường

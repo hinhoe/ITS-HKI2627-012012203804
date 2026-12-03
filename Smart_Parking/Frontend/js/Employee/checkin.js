@@ -24,6 +24,9 @@ document.addEventListener('DOMContentLoaded', () => {
   const emptyViewportPlaceholder = document.getElementById('emptyViewportPlaceholder');
   const emptyAnnotatedPlaceholder = document.getElementById('emptyAnnotatedPlaceholder');
   const viewportOriginalBox = document.getElementById('viewportOriginalBox');
+  const viewportAnnotatedBox = document.getElementById('viewportAnnotatedBox');
+  const plateScanOverlay = document.getElementById('plateScanOverlay');
+  const scanBackdropImg = document.getElementById('scanBackdropImg');
   const fileStatusText = document.getElementById('fileStatusText');
   const btnRecognize = document.getElementById('btnRecognize');
   const btnBikeTicket = document.getElementById('btnBikeTicket');
@@ -952,9 +955,24 @@ document.addEventListener('DOMContentLoaded', () => {
       }
       renderDuplicateWarning(null);
 
-      // Trạng thái Loading
+      // Trạng thái Loading + hiệu ứng quét laser khung Cam 2
       btnRecognize.disabled = true;
       btnRecognize.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> <span>Đang nhận diện biển số...</span>`;
+      if (viewportAnnotatedBox && plateScanOverlay) {
+        viewportAnnotatedBox.classList.remove('scan-locked');
+        viewportAnnotatedBox.classList.add('is-scanning');
+        if (emptyAnnotatedPlaceholder) emptyAnnotatedPlaceholder.style.display = 'none';
+        if (annotatedPreviewImg) annotatedPreviewImg.style.display = 'none';
+        if (scanBackdropImg) {
+          if (vehiclePreviewImg && vehiclePreviewImg.style.display !== 'none' && vehiclePreviewImg.src) {
+            scanBackdropImg.src = vehiclePreviewImg.src;
+            scanBackdropImg.style.display = 'block';
+          } else {
+            scanBackdropImg.style.display = 'none';
+          }
+        }
+        plateScanOverlay.style.display = 'flex';
+      }
 
       try {
         const formData = new FormData();
@@ -1153,6 +1171,17 @@ document.addEventListener('DOMContentLoaded', () => {
           fileStatusText.textContent = 'Nhận diện tự động gián đoạn. Đã chuyển sang chế độ nhập tay.';
         }
       } finally {
+        if (viewportAnnotatedBox && plateScanOverlay) {
+          viewportAnnotatedBox.classList.remove('is-scanning');
+          plateScanOverlay.style.display = 'none';
+          const hasResultImg = annotatedPreviewImg && annotatedPreviewImg.style.display !== 'none';
+          if (hasResultImg) {
+            viewportAnnotatedBox.classList.add('scan-locked');
+            setTimeout(() => viewportAnnotatedBox.classList.remove('scan-locked'), 600);
+          } else if (emptyAnnotatedPlaceholder) {
+            emptyAnnotatedPlaceholder.style.display = 'flex';
+          }
+        }
         btnRecognize.disabled = false;
         btnRecognize.innerHTML = `<i class="fa-solid fa-bolt"></i> <span>Nhận diện biển số</span>`;
       }

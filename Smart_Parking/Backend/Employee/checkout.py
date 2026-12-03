@@ -305,12 +305,18 @@ async def process_checkout_recognition(
             },
         }
     else:
-        # Không tìm thấy phiên vào (xe vãng lai hoặc biển chưa nhận dạng được lúc vào)
-        default_fee = 25000 if vtype == "Ô tô" else 5000
+        # Không tìm thấy phiên vào đang gửi (status = 'PARKED') -> TUYỆT ĐỐI KHÔNG TÍNH PHÍ / KHÔNG MỞ BARRIER
+        completed_prev = find_recent_completed_session(db, detected_plate)
+        msg = (
+            f"Xe biển số '{detected_plate}' đã hoàn tất ra bãi trước đó (hiện không có trong danh sách đang gửi). Không thể mở barrier!"
+            if completed_prev
+            else f"Xe biển số '{detected_plate}' KHÔNG có ghi nhận đang gửi lúc vào bãi! Không thể thanh toán & không thể mở barrier!"
+        )
         return {
             "success": True,
             "matched": False,
-            "message": "Không tìm thấy thông tin lượt vào của xe này trong hệ thống (Xe vãng lai)!",
+            "already_checked_out": bool(completed_prev),
+            "message": msg,
             "plate": detected_plate,
             "vehicle_type": vtype,
             "confidence": f"{ocr_conf:.1f}%",
@@ -319,21 +325,7 @@ async def process_checkout_recognition(
             "original_image_url": orig_url,
             "annotated_image_url": ann_url,
             "crop_image_url": crop_url,
-            "checkin_info": {
-                "session_id": None,
-                "session_code": f"SES-OUT-{now.strftime('%Y%m%d%H%M%S')}",
-                "plate_number": detected_plate,
-                "vehicle_type": vtype,
-                "checkin_time": "Không xác định",
-                "checkin_crop_url": None,
-                "checkout_time": now_str,
-                "duration_display": "--",
-                "duration_minutes": 0,
-                "fee_type": "Vãng lai / Thu phí chuẩn",
-                "fee_amount": default_fee,
-                "fee_display": f"{default_fee:,.0f} VNĐ".replace(",", "."),
-                "fee_display_table": f"{default_fee:,.0f} đ".replace(",", "."),
-            },
+            "checkin_info": build_unmatched_checkin_info(detected_plate, vtype, now_str),
         }
 
 
@@ -357,6 +349,49 @@ def find_active_parked_session(db: sqlite3.Connection, clean_plate: str) -> Opti
         if compact_db == compact_target or (len(compact_target) >= 6 and compact_target in compact_db):
             return sess
     return None
+
+
+def find_recent_completed_session(db: sqlite3.Connection, clean_plate: str) -> Optional[sqlite3.Row]:
+    """Kiểm tra xem biển số này có vừa check-out gần đây (status = 'COMPLETED') không để báo rõ lý do."""
+    compact_target = re.sub(r"[\s\-\.]", "", clean_plate.upper())
+    if not compact_target or len(compact_target) < 4:
+        return None
+
+    cur = db.cursor()
+    cur.execute(
+        """
+        SELECT id, plate_number, checkout_time
+        FROM parking_sessions
+        WHERE status = 'COMPLETED'
+        ORDER BY checkout_time DESC, id DESC
+        LIMIT 50
+        """
+    )
+    for sess in cur.fetchall():
+        compact_db = re.sub(r"[\s\-\.]", "", (sess["plate_number"] or "").upper())
+        if compact_db == compact_target:
+            return sess
+    return None
+
+
+def build_unmatched_checkin_info(clean_plate: str, vtype: str, now_str: str) -> dict:
+    """Thông tin trả về khi xe KHÔNG có ghi nhận đang gửi trong bãi (chặn thanh toán & mở barrier)."""
+    return {
+        "session_id": None,
+        "session_code": None,
+        "plate_number": clean_plate,
+        "vehicle_type": vtype,
+        "checkin_time": "Chưa ghi nhận vào",
+        "checkin_image_url": None,
+        "checkin_crop_url": None,
+        "checkout_time": now_str,
+        "duration_display": "--",
+        "duration_minutes": 0,
+        "fee_type": "Không hợp lệ (Chưa check-in)",
+        "fee_amount": 0,
+        "fee_display": "--",
+        "fee_display_table": "--",
+    }
 
 
 @router.post("/api/checkout/upload-bike-photo")
@@ -437,25 +472,16 @@ async def lookup_checkout_session(
         }
 
     fallback_vtype = vehicle_type or ("Xe đạp / Đạp điện" if re.fullmatch(r"\d{6}", clean_plate) else "Ô tô")
-    fee_type, default_fee = calculate_parking_fee(db, fallback_vtype, now, now)
+    completed_prev = find_recent_completed_session(db, clean_plate)
     return {
         "matched": False,
-        "checkin_info": {
-            "session_id": None,
-            "session_code": f"SES-OUT-{now.strftime('%Y%m%d%H%M%S')}",
-            "plate_number": clean_plate,
-            "vehicle_type": fallback_vtype,
-            "checkin_time": "Không xác định",
-            "checkin_image_url": None,
-            "checkin_crop_url": None,
-            "checkout_time": now_str,
-            "duration_display": "--",
-            "duration_minutes": 0,
-            "fee_type": f"Vãng lai / {fee_type}",
-            "fee_amount": default_fee,
-            "fee_display": f"{default_fee:,.0f} VNĐ".replace(",", "."),
-            "fee_display_table": f"{default_fee:,.0f} đ".replace(",", "."),
-        },
+        "already_checked_out": bool(completed_prev),
+        "message": (
+            f"Xe biển số '{clean_plate}' đã hoàn tất check-out trước đó (không còn trong bãi)."
+            if completed_prev
+            else f"Xe biển số / mã vé '{clean_plate}' KHÔNG có ghi nhận đang gửi trong bãi!"
+        ),
+        "checkin_info": build_unmatched_checkin_info(clean_plate, fallback_vtype, now_str),
     }
 
 
@@ -503,77 +529,55 @@ async def confirm_checkout_session(
         if not session_row:
             session_row = find_active_parked_session(db, clean_plate)
 
-        session_id = session_row["id"] if session_row else None
-        final_fee = payload.total_fee
-        duration_minutes = 0
-
-        if session_id and session_row:
-            final_vtype = payload.vehicle_type or session_row["vehicle_type"] or "Ô tô"
-            try:
-                checkin_dt = datetime.strptime(session_row["checkin_time"], "%Y-%m-%d %H:%M:%S")
-            except ValueError:
-                checkin_dt = now
-
-            diff_seconds = max(60, int((now - checkin_dt).total_seconds()))
-            duration_minutes = diff_seconds // 60
-            _, final_fee = calculate_parking_fee(db, final_vtype, checkin_dt, now)
-
-            cur.execute(
-                """
-                UPDATE parking_sessions
-                SET status = 'COMPLETED',
-                    vehicle_type = ?,
-                    checkout_time = ?,
-                    duration_minutes = ?,
-                    checkout_image_url = COALESCE(?, checkout_image_url),
-                    checkout_crop_url = ?,
-                    total_fee = ?,
-                    payment_status = ?,
-                    staff_checkout = ?
-                WHERE id = ?
-                """,
-                (
-                    final_vtype,
-                    now_str,
-                    duration_minutes,
-                    payload.checkout_image_url,
-                    payload.checkout_crop_url,
-                    final_fee,
-                    payload.payment_status or "PAID",
-                    payload.staff_checkout or "Trần Bảo Anh",
-                    session_id,
-                ),
-            )
-        else:
-            # Nếu là xe vãng lai chưa có session_id, tính phí chuẩn và tạo phiên hoàn tất mới
-            _, final_fee = calculate_parking_fee(db, payload.vehicle_type, now, now)
-            date_code = now.strftime("%Y%m%d")
-            random_suffix = uuid.uuid4().hex[:6].upper()
-            session_code = f"SES-COMP-{date_code}-{random_suffix}"
-
-            cur.execute(
-                """
-                INSERT INTO parking_sessions (
-                    session_code, plate_number, vehicle_type, checkin_time, checkout_time,
-                    duration_minutes, checkout_image_url, checkout_crop_url,
-                    total_fee, payment_status, status, staff_checkout
+        if not session_row:
+            completed_prev = find_recent_completed_session(db, clean_plate)
+            if completed_prev:
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"Xe biển số / mã vé '{clean_plate}' đã hoàn tất ra bãi trước đó (lúc {completed_prev['checkout_time']}). Không thể thanh toán lặp lại & không thể mở barrier!",
                 )
-                VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?, 'COMPLETED', ?)
-                """,
-                (
-                    session_code,
-                    clean_plate,
-                    payload.vehicle_type,
-                    now_str,
-                    now_str,
-                    payload.checkout_image_url,
-                    payload.checkout_crop_url,
-                    final_fee,
-                    payload.payment_status or "PAID",
-                    payload.staff_checkout or "Trần Bảo Anh",
-                ),
+            raise HTTPException(
+                status_code=404,
+                detail=f"Xe biển số / mã vé '{clean_plate}' KHÔNG có ghi nhận đang gửi trong bãi lúc vào! Không thể thanh toán và KHÔNG MỞ BARRIER.",
             )
-            session_id = cur.lastrowid
+
+        session_id = session_row["id"]
+        final_vtype = payload.vehicle_type or session_row["vehicle_type"] or "Ô tô"
+        try:
+            checkin_dt = datetime.strptime(session_row["checkin_time"], "%Y-%m-%d %H:%M:%S")
+        except ValueError:
+            checkin_dt = now
+
+        diff_seconds = max(60, int((now - checkin_dt).total_seconds()))
+        duration_minutes = diff_seconds // 60
+        _, final_fee = calculate_parking_fee(db, final_vtype, checkin_dt, now)
+
+        cur.execute(
+            """
+            UPDATE parking_sessions
+            SET status = 'COMPLETED',
+                vehicle_type = ?,
+                checkout_time = ?,
+                duration_minutes = ?,
+                checkout_image_url = COALESCE(?, checkout_image_url),
+                checkout_crop_url = ?,
+                total_fee = ?,
+                payment_status = ?,
+                staff_checkout = ?
+            WHERE id = ?
+            """,
+            (
+                final_vtype,
+                now_str,
+                duration_minutes,
+                payload.checkout_image_url,
+                payload.checkout_crop_url,
+                final_fee,
+                payload.payment_status or "PAID",
+                payload.staff_checkout or "Trần Bảo Anh",
+                session_id,
+            ),
+        )
 
         db.commit()
 

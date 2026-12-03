@@ -6,7 +6,7 @@
   <title>Ghi nhận xe vào bãi - ParkAIVision</title>
   
   <!-- File CSS riêng biệt theo chuẩn dự án -->
-  <link rel="stylesheet" href="../../css/Employee/checkin.css?v=20.0">
+  <link rel="stylesheet" href="../../css/Employee/checkin.css?v=20.1">
   <link rel="stylesheet" href="../../css/Employee/notification-modal.css?v=2.0">
   
   <!-- Font chữ Inter -->
@@ -187,6 +187,21 @@
                   <i class="fa-solid fa-crosshairs fa-2x"></i>
                   <span>Vùng khoanh biển số</span>
                   <small>Tự động xuất hiện sau khi nhận diện</small>
+                </div>
+                <div class="plate-scan-overlay" id="plateScanOverlay" style="display: none;">
+                  <img id="scanBackdropImg" class="scan-backdrop-img" alt="" style="display: none;">
+                  <div class="scan-grid-bg"></div>
+                  <div class="scan-reticle-box">
+                    <span class="scan-corner tl"></span>
+                    <span class="scan-corner tr"></span>
+                    <span class="scan-corner bl"></span>
+                    <span class="scan-corner br"></span>
+                  </div>
+                  <div class="scan-laser-beam"></div>
+                  <div class="scan-status-pill">
+                    <span class="scan-pulse-dot"></span>
+                    <span>Đang quét &amp; khoanh vùng biển số...</span>
+                  </div>
                 </div>
                 <img id="annotatedPreviewImg" class="viewport-img" alt="Ảnh khoanh vùng biển số" style="display: none;">
                 <div class="viewport-tag tag-ai">
@@ -452,6 +467,6 @@
   <!-- JavaScript xử lý tương tác -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
   <script src="../../js/Employee/notification-modal.js?v=3.0"></script>
-  <script src="../../js/Employee/checkin.js?v=24.0"></script>
+  <script src="../../js/Employee/checkin.js?v=25.0"></script>
 </body>
 </html>

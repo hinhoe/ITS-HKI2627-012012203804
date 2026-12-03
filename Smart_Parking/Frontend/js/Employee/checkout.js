@@ -27,6 +27,7 @@ document.addEventListener('DOMContentLoaded', () => {
       cropImageUrl: null,
       originalImageUrl: null,
       annotatedImageUrl: null,
+      isMatched: false,
       isProcessed: false
     },
     // Danh sách lưu trữ lịch sử lượt xe ra gần đây
@@ -41,6 +42,9 @@ document.addEventListener('DOMContentLoaded', () => {
   const emptyViewportPlaceholder = document.getElementById('emptyViewportPlaceholder');
   const emptyAnnotatedPlaceholder = document.getElementById('emptyAnnotatedPlaceholder');
   const viewportOriginalBox = document.getElementById('viewportOriginalBox');
+  const viewportAnnotatedBox = document.getElementById('viewportAnnotatedBox');
+  const plateScanOverlay = document.getElementById('plateScanOverlay');
+  const scanBackdropImg = document.getElementById('scanBackdropImg');
   const fileStatusText = document.getElementById('fileStatusText');
   const fileStatusBadge = document.getElementById('fileStatusBadge');
   const btnRecognize = document.getElementById('btnRecognize');
@@ -298,6 +302,72 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
+  function setCheckoutGateControls(allowed, blockedLabel = 'Chưa ghi nhận lúc vào — Không mở Barrier') {
+    if (btnConfirmCheckout) {
+      btnConfirmCheckout.disabled = !allowed;
+      btnConfirmCheckout.innerHTML = allowed
+        ? '<i class="fa-solid fa-arrow-right-from-bracket"></i> <span>Ghi nhận xe ra bãi (Mở Barrier)</span>'
+        : `<i class="fa-solid fa-lock"></i> <span>${blockedLabel}</span>`;
+    }
+    if (btnPayVietQR) {
+      btnPayVietQR.disabled = !allowed;
+    }
+  }
+
+  async function applyUnmatchedVehicleWarning(plate, serverMsg = '', alreadyCheckedOut = false, showPopup = false) {
+    if (state.currentCheckout) {
+      state.currentCheckout.isMatched = false;
+      state.currentCheckout.sessionId = null;
+      state.currentCheckout.feeAmount = 0;
+      state.currentCheckout.feeDisplay = '--';
+      state.currentCheckout.feeDisplayTable = '--';
+    }
+
+    if (timeInText) timeInText.textContent = 'Chưa ghi nhận vào';
+    if (durationText) durationText.textContent = '--';
+    if (feeTypeText) feeTypeText.textContent = 'Không hợp lệ';
+    if (feeAmountText) feeAmountText.textContent = '--';
+
+    if (feeStatusBadge) {
+      feeStatusBadge.className = 'fee-status-badge blocked';
+      feeStatusBadge.innerHTML = '<i class="fa-solid fa-ban"></i> <span>Không cho phép ra</span>';
+    }
+
+    if (aiStatusPill) {
+      aiStatusPill.className = 'badge-status-pill error';
+      aiStatusPill.innerHTML = `<span class="status-bullet"></span> <span id="aiStatusText">${alreadyCheckedOut ? 'Đã ra bãi trước đó' : 'Chưa ghi nhận lúc vào'}</span>`;
+    }
+
+    const displayPlate = (plate && plate !== '---') ? plate : 'này';
+    const inlineMsg = serverMsg || `Xe ${displayPlate} KHÔNG có ghi nhận đang gửi trong bãi — Không thể thanh toán & KHÔNG MỞ BARRIER!`;
+    if (manualEntryHint && manualEntryHintText) {
+      const hintIcon = manualEntryHint.querySelector('i');
+      manualEntryHint.className = 'manual-entry-hint danger';
+      manualEntryHint.style.display = 'flex';
+      if (hintIcon) hintIcon.className = 'fa-solid fa-circle-exclamation';
+      manualEntryHintText.textContent = inlineMsg;
+    }
+    if (licensePlateCard) {
+      licensePlateCard.classList.remove('warning-mode');
+      licensePlateCard.classList.add('error-mode');
+    }
+
+    setCheckoutGateControls(
+      false,
+      alreadyCheckedOut ? 'Xe đã ra trước đó — Không mở Barrier' : 'Chưa ghi nhận lúc vào — Không mở Barrier'
+    );
+
+    if (showPopup && window.showAppAlert) {
+      await window.showAppAlert({
+        title: alreadyCheckedOut ? 'XE ĐÃ HOÀN TẤT RA BÃI TRƯỚC ĐÓ' : 'XE KHÔNG CÓ GHI NHẬN LÚC VÀO',
+        message: inlineMsg,
+        hint: 'Nếu hệ thống đọc nhầm 1 ký tự lúc ra, bấm biểu tượng Sửa biển số để kiểm tra lại. Nếu lúc vào nhân viên gõ sai, vui lòng nhờ Admin chỉnh sửa ở mục Xe đang gửi trong bãi.',
+        type: 'error',
+        confirmText: 'Đã hiểu'
+      });
+    }
+  }
+
   // Hàm gọi API đối soát lại lượt xe vào & tiền phí khi nhân viên sửa tay biển số, tra cứu vé 6 số hoặc đổi loại xe
   async function lookupCheckoutByPlate(plate, vehicleType, showAlertIfNotFound = false) {
     try {
@@ -309,47 +379,41 @@ document.addEventListener('DOMContentLoaded', () => {
       if (!res.ok) return false;
       const data = await res.json();
       const chk = data.checkin_info || {};
-
-      if (showAlertIfNotFound && !data.matched) {
-        if (aiStatusPill) {
-          aiStatusPill.className = 'badge-status-pill error';
-          aiStatusPill.innerHTML = '<span class="status-bullet"></span> <span id="aiStatusText">Không tìm thấy vé</span>';
-        }
-        if (window.showAppAlert) {
-          await window.showAppAlert({
-            title: 'Không tìm thấy mã vé trong bãi',
-            message: `Mã vé "${plate}" hiện không tồn tại trong danh sách xe đang gửi.`,
-            hint: 'Vui lòng kiểm tra lại 6 chữ số và dấu mộc đỏ trên phiếu của khách trước khi mở barrier.',
-            type: 'error',
-            confirmText: 'Kiểm tra lại'
-          });
-        } else {
-          alert(`Không tìm thấy mã vé "${plate}" đang gửi trong bãi!`);
-        }
-        return false;
-      }
+      const isMatched = Boolean(data.matched && chk.session_id);
 
       const resolvedVtype = chk.vehicle_type || vehicleType || 'Ô tô';
       state.currentCheckout.plate = chk.plate_number || plate;
       state.currentCheckout.type = resolvedVtype;
-      state.currentCheckout.sessionId = chk.session_id || null;
-      state.currentCheckout.sessionCode = chk.session_code || null;
-      state.currentCheckout.checkinTime = chk.checkin_time || 'Không xác định';
+      state.currentCheckout.isMatched = isMatched;
+      state.currentCheckout.sessionId = isMatched ? chk.session_id : null;
+      state.currentCheckout.sessionCode = isMatched ? (chk.session_code || null) : null;
+      state.currentCheckout.checkinTime = chk.checkin_time || 'Chưa ghi nhận vào';
       state.currentCheckout.checkoutTime = chk.checkout_time || formatDateTime();
       state.currentCheckout.duration = chk.duration_display || '--';
       state.currentCheckout.durationMinutes = chk.duration_minutes || 0;
-      state.currentCheckout.feeType = chk.fee_type || 'Ban ngày';
-      state.currentCheckout.feeAmount = chk.fee_amount || 0;
-      state.currentCheckout.feeDisplay = chk.fee_display || '0 VNĐ';
-      state.currentCheckout.feeDisplayTable = chk.fee_display_table || '0 đ';
+      state.currentCheckout.feeType = isMatched ? (chk.fee_type || 'Ban ngày') : 'Không hợp lệ';
+      state.currentCheckout.feeAmount = isMatched ? (chk.fee_amount || 0) : 0;
+      state.currentCheckout.feeDisplay = isMatched ? (chk.fee_display || '0 VNĐ') : '--';
+      state.currentCheckout.feeDisplayTable = isMatched ? (chk.fee_display_table || '0 đ') : '--';
       state.currentCheckout.isProcessed = false;
 
       if (resultPlateText) resultPlateText.textContent = state.currentCheckout.plate;
-      if (plateManualInput) plateManualInput.value = state.currentCheckout.plate;
+      if (plateManualInput && !isManualEditMode) plateManualInput.value = state.currentCheckout.plate;
       renderVehicleType(resolvedVtype);
+      if (timeOutText) timeOutText.textContent = state.currentCheckout.checkoutTime;
+      if (checkoutSuccessBanner) checkoutSuccessBanner.style.display = 'none';
+
+      if (!isMatched) {
+        await applyUnmatchedVehicleWarning(
+          state.currentCheckout.plate,
+          data.message || '',
+          Boolean(data.already_checked_out),
+          showAlertIfNotFound
+        );
+        return false;
+      }
 
       if (timeInText) timeInText.textContent = state.currentCheckout.checkinTime;
-      if (timeOutText) timeOutText.textContent = state.currentCheckout.checkoutTime;
       if (durationText) durationText.textContent = state.currentCheckout.duration;
       if (feeTypeText) feeTypeText.textContent = state.currentCheckout.feeType;
       if (feeAmountText) feeAmountText.textContent = state.currentCheckout.feeDisplay;
@@ -358,13 +422,13 @@ document.addEventListener('DOMContentLoaded', () => {
         feeStatusBadge.className = 'fee-status-badge unpaid';
         feeStatusBadge.innerHTML = '<i class="fa-solid fa-clock"></i> <span>Chờ thanh toán</span>';
       }
-      if (checkoutSuccessBanner) checkoutSuccessBanner.style.display = 'none';
       if (licensePlateCard) licensePlateCard.classList.remove('warning-mode', 'error-mode');
       if (manualEntryHint) manualEntryHint.style.display = 'none';
+      setCheckoutGateControls(true);
 
       // Hiển thị ảnh đối soát lúc vào nếu là Xe đạp / Đạp điện (hoặc có checkin_image_url)
       const checkinPhotoPath = chk.checkin_image_url || chk.checkin_crop_url;
-      if (data.matched && checkinPhotoPath) {
+      if (checkinPhotoPath) {
         const photoSrc = checkinPhotoPath.startsWith('http') ? checkinPhotoPath : `${apiBase}${checkinPhotoPath}`;
         if (resolvedVtype === 'Xe đạp / Đạp điện') {
           if (annotatedPreviewImg) {
@@ -385,15 +449,10 @@ document.addEventListener('DOMContentLoaded', () => {
       }
 
       if (aiStatusPill) {
-        if (data.matched) {
-          aiStatusPill.className = 'badge-status-pill success';
-          aiStatusPill.innerHTML = '<span class="status-bullet"></span> <span id="aiStatusText">Đối soát khớp</span>';
-        } else {
-          aiStatusPill.className = 'badge-status-pill warning';
-          aiStatusPill.innerHTML = '<span class="status-bullet"></span> <span id="aiStatusText">Xe vãng lai</span>';
-        }
+        aiStatusPill.className = 'badge-status-pill success';
+        aiStatusPill.innerHTML = '<span class="status-bullet"></span> <span id="aiStatusText">Đối soát khớp</span>';
       }
-      return data.matched;
+      return true;
     } catch (err) {
       console.warn('Không thể đối soát lại lượt gửi:', err);
       return false;
@@ -512,11 +571,10 @@ document.addEventListener('DOMContentLoaded', () => {
       if (state.currentCheckout.plate && state.currentCheckout.plate !== '---') {
         lookupCheckoutByPlate(state.currentCheckout.plate, nextType);
       } else {
-        const baseFee = (nextType === 'Ô tô') ? 25000 : 5000;
-        state.currentCheckout.feeAmount = baseFee;
-        state.currentCheckout.feeDisplay = `${formatPrice(baseFee)} VNĐ`;
-        state.currentCheckout.feeDisplayTable = `${formatPrice(baseFee)} đ`;
-        if (feeAmountText) feeAmountText.textContent = state.currentCheckout.feeDisplay;
+        state.currentCheckout.feeAmount = 0;
+        state.currentCheckout.feeDisplay = '--';
+        state.currentCheckout.feeDisplayTable = '--';
+        if (feeAmountText) feeAmountText.textContent = '--';
       }
     });
   }
@@ -751,9 +809,24 @@ document.addEventListener('DOMContentLoaded', () => {
       return;
     }
 
-    // Hiển thị trạng thái đang xử lý
+    // Hiển thị trạng thái đang xử lý + hiệu ứng quét laser khung Cam 2
     btnRecognize.disabled = true;
-    btnRecognize.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> <span>Đang xử lý AI...</span>';
+    btnRecognize.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> <span>Đang xử lý...</span>';
+    if (viewportAnnotatedBox && plateScanOverlay) {
+      viewportAnnotatedBox.classList.remove('scan-locked');
+      viewportAnnotatedBox.classList.add('is-scanning');
+      if (emptyAnnotatedPlaceholder) emptyAnnotatedPlaceholder.style.display = 'none';
+      if (annotatedPreviewImg) annotatedPreviewImg.style.display = 'none';
+      if (scanBackdropImg) {
+        if (vehiclePreviewImg && vehiclePreviewImg.style.display !== 'none' && vehiclePreviewImg.src) {
+          scanBackdropImg.src = vehiclePreviewImg.src;
+          scanBackdropImg.style.display = 'block';
+        } else {
+          scanBackdropImg.style.display = 'none';
+        }
+      }
+      plateScanOverlay.style.display = 'flex';
+    }
     if (aiStatusPill) {
       aiStatusPill.className = 'badge-status-pill warning';
       aiStatusPill.innerHTML = '<span class="status-bullet"></span> <span id="aiStatusText">Đang nhận diện...</span>';
@@ -780,6 +853,10 @@ document.addEventListener('DOMContentLoaded', () => {
       console.log('Kết quả nhận diện xe ra:', res);
 
       if (!res.success && res.status === 'not_detected') {
+        state.currentCheckout.isMatched = false;
+        state.currentCheckout.sessionId = null;
+        state.currentCheckout.feeAmount = 0;
+        setCheckoutGateControls(false, 'Chưa xác định xe — Nhập biển số để đối soát');
         if (aiStatusPill) {
           aiStatusPill.className = 'badge-status-pill error';
           aiStatusPill.innerHTML = '<span class="status-bullet"></span> <span id="aiStatusText">Không thấy biển số</span>';
@@ -840,13 +917,14 @@ document.addEventListener('DOMContentLoaded', () => {
 
       // Thông tin đối soát lượt gửi
       const chk = res.checkin_info || {};
-      const checkinTimeFormatted = chk.checkin_time || '--:--:-- - --/--/----';
+      const isMatched = Boolean(res.matched && chk.session_id);
+      const checkinTimeFormatted = chk.checkin_time || 'Chưa ghi nhận vào';
       const checkoutTimeFormatted = chk.checkout_time || formatDateTime();
       const durationDisplay = chk.duration_display || '--';
-      const feeTypeDisplay = chk.fee_type || 'Ban ngày';
-      const feeAmount = chk.fee_amount || (finalVtype === 'Ô tô' ? 25000 : 5000);
-      const feeDisplay = chk.fee_display || `${formatPrice(feeAmount)} VNĐ`;
-      const feeDisplayTable = chk.fee_display_table || `${formatPrice(feeAmount)} đ`;
+      const feeTypeDisplay = isMatched ? (chk.fee_type || 'Ban ngày') : 'Không hợp lệ';
+      const feeAmount = isMatched ? (chk.fee_amount || 0) : 0;
+      const feeDisplay = isMatched ? (chk.fee_display || `${formatPrice(feeAmount)} VNĐ`) : '--';
+      const feeDisplayTable = isMatched ? (chk.fee_display_table || `${formatPrice(feeAmount)} đ`) : '--';
 
       if (timeInText) timeInText.textContent = checkinTimeFormatted;
       if (timeOutText) timeOutText.textContent = checkoutTimeFormatted;
@@ -854,16 +932,10 @@ document.addEventListener('DOMContentLoaded', () => {
       if (feeTypeText) feeTypeText.textContent = feeTypeDisplay;
       if (feeAmountText) feeAmountText.textContent = feeDisplay;
 
-      // Cập nhật trạng thái thanh toán
-      if (feeStatusBadge) {
-        feeStatusBadge.className = 'fee-status-badge unpaid';
-        feeStatusBadge.innerHTML = '<i class="fa-solid fa-clock"></i> <span>Chờ thanh toán</span>';
-      }
-
       // Lưu vào state để chuẩn bị xác nhận Checkout
       state.currentCheckout = {
-        sessionId: chk.session_id,
-        sessionCode: chk.session_code,
+        sessionId: isMatched ? chk.session_id : null,
+        sessionCode: isMatched ? chk.session_code : null,
         plate: cleanedPlate,
         type: finalVtype,
         checkinTime: checkinTimeFormatted,
@@ -877,30 +949,45 @@ document.addEventListener('DOMContentLoaded', () => {
         cropImageUrl: res.crop_image_url,
         originalImageUrl: res.original_image_url,
         annotatedImageUrl: res.annotated_image_url,
+        isMatched: isMatched,
         isProcessed: false
       };
-
-      // Tự động bật sửa tay nếu độ tin cậy OCR thấp
-      if (confNum < 90.0) {
-        toggleManualEdit(true, true);
-      }
-
-      // Đổi badge trạng thái thành công
-      if (aiStatusPill) {
-        if (res.matched) {
-          aiStatusPill.className = 'badge-status-pill success';
-          aiStatusPill.innerHTML = '<span class="status-bullet"></span> <span id="aiStatusText">Đối soát khớp</span>';
-        } else {
-          aiStatusPill.className = 'badge-status-pill warning';
-          aiStatusPill.innerHTML = '<span class="status-bullet"></span> <span id="aiStatusText">Xe vãng lai</span>';
-        }
-      }
 
       // Ẩn banner thành công cũ nếu đang hiển thị
       if (checkoutSuccessBanner) checkoutSuccessBanner.style.display = 'none';
 
+      if (!isMatched) {
+        // XE KHÔNG CÓ GHI NHẬN LÚC VÀO -> KHÓA THANH TOÁN, KHÓA MỞ BARRIER & BÁO RÕ CHO NHÂN VIÊN
+        await applyUnmatchedVehicleWarning(
+          cleanedPlate,
+          res.message || '',
+          Boolean(res.already_checked_out),
+          true
+        );
+      } else {
+        if (feeStatusBadge) {
+          feeStatusBadge.className = 'fee-status-badge unpaid';
+          feeStatusBadge.innerHTML = '<i class="fa-solid fa-clock"></i> <span>Chờ thanh toán</span>';
+        }
+        setCheckoutGateControls(true);
+
+        // Tự động bật sửa tay nếu độ tin cậy OCR thấp
+        if (confNum < 90.0) {
+          toggleManualEdit(true, true);
+        }
+
+        if (aiStatusPill) {
+          aiStatusPill.className = 'badge-status-pill success';
+          aiStatusPill.innerHTML = '<span class="status-bullet"></span> <span id="aiStatusText">Đối soát khớp</span>';
+        }
+      }
+
     } catch (err) {
       console.error('Lỗi khi gọi API Check-out recognize:', err);
+      state.currentCheckout.isMatched = false;
+      state.currentCheckout.sessionId = null;
+      state.currentCheckout.feeAmount = 0;
+      setCheckoutGateControls(false, 'Chưa đối soát được xe — Vui lòng nhập biển số');
       if (aiStatusPill) {
         aiStatusPill.className = 'badge-status-pill error';
         aiStatusPill.innerHTML = '<span class="status-bullet"></span> <span id="aiStatusText">Lỗi kết nối</span>';
@@ -918,6 +1005,17 @@ document.addEventListener('DOMContentLoaded', () => {
         alert(`Nhận diện thất bại: ${err.message}`);
       }
     } finally {
+      if (viewportAnnotatedBox && plateScanOverlay) {
+        viewportAnnotatedBox.classList.remove('is-scanning');
+        plateScanOverlay.style.display = 'none';
+        const hasResultImg = annotatedPreviewImg && annotatedPreviewImg.style.display !== 'none';
+        if (hasResultImg) {
+          viewportAnnotatedBox.classList.add('scan-locked');
+          setTimeout(() => viewportAnnotatedBox.classList.remove('scan-locked'), 600);
+        } else if (emptyAnnotatedPlaceholder) {
+          emptyAnnotatedPlaceholder.style.display = 'flex';
+        }
+      }
       btnRecognize.disabled = false;
       btnRecognize.innerHTML = '<i class="fa-solid fa-bolt"></i> <span>Nhận diện biển số ra</span>';
     }
@@ -1049,6 +1147,25 @@ document.addEventListener('DOMContentLoaded', () => {
         return;
       }
       chk.plate = currentPlate;
+
+      // 3. KIỂM TRA BẮT BUỘC: XE PHẢI CÓ PHIÊN ĐANG GỬI TRONG BÃI MỚI ĐƯỢC THANH TOÁN & MỞ BARRIER
+      if (!chk.isMatched || !chk.sessionId) {
+        const reMatched = await lookupCheckoutByPlate(currentPlate, currentVtype, false);
+        if (!reMatched || !state.currentCheckout?.sessionId) {
+          if (window.showAppAlert) {
+            await window.showAppAlert({
+              title: 'XE KHÔNG CÓ GHI NHẬN LÚC VÀO',
+              message: `Biển số / mã vé "${currentPlate}" hiện KHÔNG có trong danh sách xe đang gửi trong bãi. Không thể thu phí và KHÔNG MỞ BARRIER!`,
+              hint: 'Nếu nhân viên check-in lúc vào gõ nhầm biển số, vui lòng liên hệ Admin chỉnh sửa lại biển số tại trang Xe đang gửi trong bãi.',
+              type: 'error',
+              confirmText: 'Đã hiểu'
+            });
+          } else {
+            alert(`Xe "${currentPlate}" chưa có ghi nhận lúc vào bãi! Không thể mở barrier.`);
+          }
+          return;
+        }
+      }
 
       if (chk.isProcessed) {
         if (window.showAppAlert) {
@@ -1357,6 +1474,17 @@ document.addEventListener('DOMContentLoaded', () => {
           title: 'Chưa có thông tin xe ra',
           message: 'Vui lòng nhận diện biển số hoặc tra mã vé 6 số trước khi tạo mã thanh toán VietQR.',
           type: 'warning',
+          confirmText: 'Đã hiểu'
+        });
+      }
+      return;
+    }
+    if (!state.currentCheckout.isMatched || !state.currentCheckout.sessionId) {
+      if (window.showAppAlert) {
+        window.showAppAlert({
+          title: 'XE KHÔNG CÓ GHI NHẬN LÚC VÀO',
+          message: `Xe "${state.currentCheckout.plate}" không có trong danh sách đang gửi trong bãi nên không thể tạo thanh toán VietQR & mở barrier.`,
+          type: 'error',
           confirmText: 'Đã hiểu'
         });
       }
