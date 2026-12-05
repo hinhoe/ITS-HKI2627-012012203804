@@ -221,10 +221,13 @@
                   <i class="fa-solid fa-cloud-arrow-up" style="color: #2563eb;"></i>
                   <span>Chọn ảnh từ máy</span>
                 </button>
-                <button type="button" class="btn btn-secondary" id="btnToggleWebcam">
-                  <i class="fa-solid fa-video" style="color: #10b981;"></i>
-                  <span id="webcamBtnText">Mở Camera</span>
-                </button>
+                <div class="camera-control-group">
+                  <button type="button" class="btn btn-secondary" id="btnToggleWebcam">
+                    <i class="fa-solid fa-video" style="color: #10b981;"></i>
+                    <span id="webcamBtnText">Mở Camera</span>
+                  </button>
+                  <select id="webcamDeviceSelect" aria-label="Chọn camera" title="Chọn camera" style="display: none; max-width: 220px; padding: 9px 10px; border: 1px solid #cbd5e1; border-radius: 8px; background: #fff; color: #334155;"></select>
+                </div>
               </div>
 
               <div class="toolbar-center">

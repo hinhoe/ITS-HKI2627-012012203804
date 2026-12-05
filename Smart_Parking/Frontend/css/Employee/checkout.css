@@ -524,6 +524,20 @@ body {
   gap: 10px;
 }
 
+.camera-control-group {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+}
+
+.camera-control-group select {
+  width: 100%;
+  max-width: 220px;
+  min-width: 0;
+  font-size: 12px;
+}
+
 .toolbar-center {
   flex: 1;
   min-width: 0;

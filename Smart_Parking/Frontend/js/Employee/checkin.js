@@ -51,6 +51,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const btnCaptureWebcam = document.getElementById('btnCaptureWebcam');
   const btnFlipWebcam = document.getElementById('btnFlipWebcam');
   const webcamVideo = document.getElementById('webcamVideo');
+  const webcamDeviceSelect = document.getElementById('webcamDeviceSelect');
   const captureCanvas = document.getElementById('captureCanvas');
   const camStatusDot = document.getElementById('camStatusDot');
   const camStatusText = document.getElementById('camStatusText');
@@ -709,12 +710,54 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
-  // B1. Bật / Tắt Webcam Camera Laptop
+  async function listWebcamDevices(activeDeviceId = '') {
+    const cameras = (await navigator.mediaDevices.enumerateDevices())
+      .filter(device => device.kind === 'videoinput');
+    if (!webcamDeviceSelect) return cameras;
+
+    const obsCamera = cameras.find(device => device.label.toLowerCase().includes('obs virtual camera'));
+    const selectedId = obsCamera?.deviceId || activeDeviceId || cameras[0]?.deviceId || '';
+    webcamDeviceSelect.replaceChildren();
+    cameras.forEach((device, index) => {
+      const option = document.createElement('option');
+      option.value = device.deviceId;
+      option.textContent = device.label || `Camera ${index + 1}`;
+      webcamDeviceSelect.appendChild(option);
+    });
+    webcamDeviceSelect.value = selectedId;
+    webcamDeviceSelect.style.display = cameras.length > 1 ? '' : 'none';
+    return cameras;
+  }
+
+  // Ask for permission first so the browser reveals device names, then prefer OBS.
   async function startWebcam() {
     try {
-      webcamStream = await navigator.mediaDevices.getUserMedia({
-        video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' }
+      let stream = await navigator.mediaDevices.getUserMedia({
+        video: { width: { ideal: 1280 }, height: { ideal: 720 } },
+        audio: false
       });
+      const initialTrack = stream.getVideoTracks()[0];
+      const initialDeviceId = initialTrack?.getSettings().deviceId || '';
+      await listWebcamDevices(initialDeviceId);
+      const requestedDeviceId = webcamDeviceSelect?.value || initialDeviceId;
+      if (requestedDeviceId && requestedDeviceId !== initialDeviceId) {
+        try {
+          const selectedStream = await navigator.mediaDevices.getUserMedia({
+            video: {
+              width: { ideal: 1280 },
+              height: { ideal: 720 },
+              deviceId: { exact: requestedDeviceId }
+            },
+            audio: false
+          });
+          stream.getTracks().forEach(track => track.stop());
+          stream = selectedStream;
+        } catch (switchError) {
+          console.warn('Không chuyển được sang camera đã chọn; tiếp tục dùng camera hiện tại:', switchError);
+          if (webcamDeviceSelect) webcamDeviceSelect.value = initialDeviceId;
+        }
+      }
+      webcamStream = stream;
       if (webcamVideo) {
         webcamVideo.srcObject = webcamStream;
         webcamVideo.style.display = 'block';
@@ -726,7 +769,10 @@ document.addEventListener('DOMContentLoaded', () => {
 
       if (webcamBtnText) webcamBtnText.textContent = 'Tắt Camera';
       if (fileStatusText) fileStatusText.textContent = 'Camera đang bật — Bấm Nhận diện';
-      if (camStatusText) camStatusText.textContent = 'WEBCAM LAPTOP - TRỰC TIẾP';
+      if (camStatusText) {
+        const activeLabel = stream.getVideoTracks()[0]?.label || 'WEBCAM';
+        camStatusText.textContent = `${activeLabel.toUpperCase()} - TRỰC TIẾP`;
+      }
       if (camStatusDot) camStatusDot.style.backgroundColor = '#10b981';
     } catch (err) {
       console.error('Không thể mở camera:', err);
@@ -740,6 +786,30 @@ document.addEventListener('DOMContentLoaded', () => {
         alert('Không thể mở camera laptop! Vui lòng kiểm tra quyền truy cập camera trên trình duyệt của bạn.');
       }
     }
+  }
+
+  if (webcamDeviceSelect) {
+    webcamDeviceSelect.addEventListener('change', async () => {
+      if (!webcamStream || !webcamDeviceSelect.value) return;
+      try {
+        const nextStream = await navigator.mediaDevices.getUserMedia({
+          video: {
+            width: { ideal: 1280 },
+            height: { ideal: 720 },
+            deviceId: { exact: webcamDeviceSelect.value }
+          },
+          audio: false
+        });
+        const previousStream = webcamStream;
+        webcamStream = nextStream;
+        webcamVideo.srcObject = nextStream;
+        previousStream.getTracks().forEach(track => track.stop());
+        if (camStatusText) camStatusText.textContent = `${nextStream.getVideoTracks()[0]?.label.toUpperCase() || 'WEBCAM'} - TRỰC TIẾP`;
+      } catch (err) {
+        console.error('Không thể chuyển camera:', err);
+        await listWebcamDevices(webcamStream.getVideoTracks()[0]?.getSettings().deviceId || '');
+      }
+    });
   }
 
   function stopWebcam() {
@@ -763,6 +833,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (btnCaptureWebcam) btnCaptureWebcam.style.display = 'none';
     if (btnFlipWebcam) btnFlipWebcam.style.display = 'none';
     if (webcamBtnText) webcamBtnText.textContent = 'Mở Camera';
+    if (webcamDeviceSelect) webcamDeviceSelect.style.display = 'none';
     if (camStatusText) camStatusText.textContent = 'CAM 01 - CỔNG VÀO';
     if (camStatusDot) camStatusDot.style.backgroundColor = '#2563eb';
   }

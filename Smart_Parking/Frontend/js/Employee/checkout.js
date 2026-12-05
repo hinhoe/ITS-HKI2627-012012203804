@@ -79,6 +79,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const btnCaptureWebcam = document.getElementById('btnCaptureWebcam');
   const btnFlipWebcam = document.getElementById('btnFlipWebcam');
   const webcamVideo = document.getElementById('webcamVideo');
+  const webcamDeviceSelect = document.getElementById('webcamDeviceSelect');
   const captureCanvas = document.getElementById('captureCanvas');
   const camStatusDot = document.getElementById('camStatusDot');
   const camStatusText = document.getElementById('camStatusText');
@@ -611,12 +612,53 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
+  async function listWebcamDevices(activeDeviceId = '') {
+    const cameras = (await navigator.mediaDevices.enumerateDevices())
+      .filter(device => device.kind === 'videoinput');
+    if (!webcamDeviceSelect) return cameras;
+
+    const obsCamera = cameras.find(device => device.label.toLowerCase().includes('obs virtual camera'));
+    const selectedId = obsCamera?.deviceId || activeDeviceId || cameras[0]?.deviceId || '';
+    webcamDeviceSelect.replaceChildren();
+    cameras.forEach((device, index) => {
+      const option = document.createElement('option');
+      option.value = device.deviceId;
+      option.textContent = device.label || `Camera ${index + 1}`;
+      webcamDeviceSelect.appendChild(option);
+    });
+    webcamDeviceSelect.value = selectedId;
+    webcamDeviceSelect.style.display = cameras.length > 1 ? '' : 'none';
+    return cameras;
+  }
+
   async function startWebcam() {
     try {
-      webcamStream = await navigator.mediaDevices.getUserMedia({
-        video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' },
+      let stream = await navigator.mediaDevices.getUserMedia({
+        video: { width: { ideal: 1280 }, height: { ideal: 720 } },
         audio: false
       });
+      const initialTrack = stream.getVideoTracks()[0];
+      const initialDeviceId = initialTrack?.getSettings().deviceId || '';
+      await listWebcamDevices(initialDeviceId);
+      const requestedDeviceId = webcamDeviceSelect?.value || initialDeviceId;
+      if (requestedDeviceId && requestedDeviceId !== initialDeviceId) {
+        try {
+          const selectedStream = await navigator.mediaDevices.getUserMedia({
+            video: {
+              width: { ideal: 1280 },
+              height: { ideal: 720 },
+              deviceId: { exact: requestedDeviceId }
+            },
+            audio: false
+          });
+          stream.getTracks().forEach(track => track.stop());
+          stream = selectedStream;
+        } catch (switchError) {
+          console.warn('Không chuyển được sang camera đã chọn; tiếp tục dùng camera hiện tại:', switchError);
+          if (webcamDeviceSelect) webcamDeviceSelect.value = initialDeviceId;
+        }
+      }
+      webcamStream = stream;
       if (webcamVideo) {
         webcamVideo.srcObject = webcamStream;
         webcamVideo.style.display = 'block';
@@ -646,6 +688,30 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
+  if (webcamDeviceSelect) {
+    webcamDeviceSelect.addEventListener('change', async () => {
+      if (!webcamStream || !webcamDeviceSelect.value) return;
+      try {
+        const nextStream = await navigator.mediaDevices.getUserMedia({
+          video: {
+            width: { ideal: 1280 },
+            height: { ideal: 720 },
+            deviceId: { exact: webcamDeviceSelect.value }
+          },
+          audio: false
+        });
+        const previousStream = webcamStream;
+        webcamStream = nextStream;
+        webcamVideo.srcObject = nextStream;
+        previousStream.getTracks().forEach(track => track.stop());
+        if (camStatusText) camStatusText.textContent = `${nextStream.getVideoTracks()[0]?.label.toUpperCase() || 'WEBCAM'} - TRỰC TIẾP`;
+      } catch (err) {
+        console.error('Không thể chuyển camera:', err);
+        await listWebcamDevices(webcamStream.getVideoTracks()[0]?.getSettings().deviceId || '');
+      }
+    });
+  }
+
   function stopWebcam() {
     if (webcamStream) {
       webcamStream.getTracks().forEach(track => track.stop());
@@ -657,6 +723,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     if (webcamLiveControls) webcamLiveControls.style.display = 'none';
     if (webcamBtnText) webcamBtnText.textContent = 'Mở Camera';
+    if (webcamDeviceSelect) webcamDeviceSelect.style.display = 'none';
     if (btnCaptureWebcam) btnCaptureWebcam.style.display = 'none';
     if (btnFlipWebcam) btnFlipWebcam.style.display = 'none';
     if (camStatusDot) camStatusDot.style.backgroundColor = '#ef4444';
